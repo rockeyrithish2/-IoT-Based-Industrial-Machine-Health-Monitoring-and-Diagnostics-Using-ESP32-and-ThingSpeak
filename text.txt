@@ -1,0 +1,149 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <DHT.h>
+
+// ===================================
+//  WiFi & ThingSpeak Configuration
+// ===================================
+const char* ssid     = "Varshith";
+const char* password = "12345678";
+const char* apiKey   = "RJOYYC3NWBD8XXCJ";
+const char* server   = "http://api.thingspeak.com/update";
+
+// ===================================
+//  Pin Definitions
+// ===================================
+#define DHTPIN      4     // DHT11 DATA → GPIO 4
+#define DHTTYPE     DHT11
+#define MQ_PIN      34    // MQ Gas AOUT → GPIO 34
+#define RELAY_PIN   26    // Relay IN    → GPIO 26
+
+// ===================================
+//  Thresholds
+// ===================================
+#define TEMP_THRESHOLD    40.0   // °C — Fan ON above this
+#define GAS_WARNING      2000    // ADC — Warning level
+#define GAS_DANGER       3000    // ADC — Critical level
+
+DHT dht(DHTPIN, DHTTYPE);
+
+// ===================================
+//  SETUP
+// ===================================
+void setup() {
+  Serial.begin(115200);
+  Serial.println("System Starting...");
+
+  // Initialize DHT11
+  dht.begin();
+
+  // Initialize Relay pin
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, LOW);  // Relay OFF at start
+
+  // Connect WiFi
+  Serial.print("Connecting to WiFi: ");
+  Serial.println(ssid);
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.println("WiFi Connected!");
+  Serial.print("IP Address: ");
+  Serial.println(WiFi.localIP());
+}
+
+// ===================================
+//  LOOP
+// ===================================
+void loop() {
+
+  // --- Read DHT11 ---
+  float temperature = dht.readTemperature();  // Celsius
+  float humidity    = dht.readHumidity();
+
+  // Check if DHT11 reading is valid
+  if (isnan(temperature) || isnan(humidity)) {
+    Serial.println("ERROR: DHT11 read failed! Retrying...");
+    delay(2000);
+    return;
+  }
+
+  // --- Read MQ Gas Sensor ---
+  int gasValue = analogRead(MQ_PIN);  // 0 to 4095
+
+  // --- Print to Serial Monitor ---
+  Serial.println("============================");
+  Serial.print("Temperature : "); Serial.print(temperature); Serial.println(" °C");
+  Serial.print("Humidity    : "); Serial.print(humidity);    Serial.println(" %");
+  Serial.print("Gas Level   : "); Serial.println(gasValue);
+
+  // ===================================
+  //  Machine Health Logic
+  // ===================================
+
+  // Temperature Check → Fan Control
+  if (temperature >= TEMP_THRESHOLD) {
+    digitalWrite(RELAY_PIN, HIGH);  // Relay ON → Fan ON
+    Serial.println("STATUS: HIGH TEMP! Fan activated.");
+  } else {
+    digitalWrite(RELAY_PIN, LOW);   // Relay OFF → Fan OFF
+    Serial.println("STATUS: Temperature normal.");
+  }
+
+  // Gas Warning
+  if (gasValue >= GAS_WARNING && gasValue < GAS_DANGER) {
+    Serial.println("WARNING: Gas level high! Check surroundings.");
+  }
+
+  // Gas Critical / Danger
+  if (gasValue >= GAS_DANGER) {
+    digitalWrite(RELAY_PIN, HIGH);  // Force Relay ON
+    Serial.println("CRITICAL: Dangerous gas detected! Relay forced ON.");
+  }
+
+  // Relay status for logging
+  int relayStatus = digitalRead(RELAY_PIN);  // 1 = ON, 0 = OFF
+
+  Serial.print("Relay Status: "); Serial.println(relayStatus);
+
+  // ===================================
+  //  Send Data to ThingSpeak
+  // ===================================
+  if (WiFi.status() == WL_CONNECTED) {
+    HTTPClient http;
+
+    String url = String(server)
+      + "?api_key=" + apiKey
+      + "&field1="  + String(temperature)
+      + "&field2="  + String(humidity)
+      + "&field3="   + String(gasValue)
+      + "&field4="  + String(relayStatus);
+
+    Serial.print("Sending to ThingSpeak... ");
+    http.begin(url);  
+    int httpCode = http.GET();
+
+    if (httpCode > 0) {
+      Serial.print("Response Code: ");
+      Serial.println(httpCode);
+    } else {
+      Serial.print("HTTP Error: ");
+      Serial.println(http.errorToString(httpCode));
+    }
+
+    http.end();
+
+  } else {
+    Serial.println("WiFi Disconnected! Reconnecting...");
+    WiFi.begin(ssid, password);
+  }
+
+  Serial.println("Waiting 2 seconds...");
+  Serial.println("============================");
+  delay(2000);  // ThingSpeak free = min 15 sec
+}
